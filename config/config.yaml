@@ -1,0 +1,15 @@
+# Random seed.
+random_seed: 42
+# MSA sampling method.
+msa_sampling_method: "normal_run" # 'normal_run', 'dropout', 'masking', 'subsampling', 'clustering', 'alanine_mutation',
+                                  # 'cfold_clustering'
+# Number of samples (affects 'masking', 'cfold_clustering' and 'subsampling') iterations.
+n_samples: 1
+# Max extra msa sequences (to be reduced for 'subsampling').
+max_extra_msa: 1024
+# Max extra msa clusters (to be reduced for 'subsampling').
+max_msa_clusters: 512
+# Fraction of columns masked (used only for `msa_masking` method).
+msa_mask_fraction: 0.15
+# Model preset
+config_preset: "model_2_ptm" # In the paper, we use 'model_2_ptm' or 'cfold' (cfold_clustering)

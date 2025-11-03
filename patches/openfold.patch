@@ -1,0 +1,352 @@
+--- openfold/run_pretrained_openfold.py	2025-09-07 11:49:13.819298750 +0000
++++ run_pretrained_openfold.py	2025-09-07 15:35:43.233337539 +0000
+@@ -21,6 +21,8 @@
+ import random
+ import time
+ import json
++from pathlib import Path
++from distutils.dir_util import copy_tree
+ 
+ logging.basicConfig()
+ logger = logging.getLogger(__file__)
+@@ -39,6 +41,7 @@
+ 
+ torch.set_grad_enabled(False)
+ 
++from utils import msa_masking
+ from openfold.config import model_config
+ from openfold.data import templates, feature_pipeline, data_pipeline
+ from openfold.data.tools import hhsearch, hmmsearch
+@@ -203,7 +206,7 @@
+ 
+     is_multimer = "multimer" in args.config_preset
+ 
+-    if is_multimer:
++    if is_multimer and args.use_template:
+         template_featurizer = templates.HmmsearchHitFeaturizer(
+             mmcif_dir=args.template_mmcif_dir,
+             max_template_date=args.max_template_date,
+@@ -212,7 +215,7 @@
+             release_dates_path=args.release_dates_path,
+             obsolete_pdbs_path=args.obsolete_pdbs_path
+         )
+-    else:
++    elif not is_multimer and args.use_template:
+         template_featurizer = templates.HhsearchHitFeaturizer(
+             mmcif_dir=args.template_mmcif_dir,
+             max_template_date=args.max_template_date,
+@@ -221,6 +224,8 @@
+             release_dates_path=args.release_dates_path,
+             obsolete_pdbs_path=args.obsolete_pdbs_path
+         )
++    else:
++        template_featurizer = None
+ 
+     data_processor = data_pipeline.DataPipeline(
+         template_featurizer=template_featurizer,
+@@ -232,21 +237,29 @@
+         )
+ 
+     output_dir_base = args.output_dir
+-    random_seed = args.data_random_seed
++    random_seed = args.random_seed
+     if random_seed is None:
+         random_seed = random.randrange(2 ** 32)
+ 
+     np.random.seed(random_seed)
+     torch.manual_seed(random_seed + 1)
++    if hasattr(args, "msa_sampling_seed") and args.msa_sampling_method == 'subsampling':
++        config.data.msa_sampling_seed = args.msa_sampling_seed
++        config.data.predict.max_msa_clusters = args.max_msa_clusters
++        config.data.predict.max_extra_msa = args.max_extra_msa
++
++    elif hasattr(args, "msa_sampling_seed") and args.msa_sampling_method == 'cfold_clustering':
++        config.data.msa_sampling_seed = args.msa_sampling_seed
++        config.data.predict.max_msa_clusters = args.max_msa_clusters
++        config.data.eval.max_msa_clusters = args.max_msa_clusters
++        config.data.train.max_msa_clusters = args.max_msa_clusters
+ 
+     feature_processor = feature_pipeline.FeaturePipeline(config.data)
+     if not os.path.exists(output_dir_base):
+         os.makedirs(output_dir_base)
+-    if args.use_precomputed_alignments is None:
+-        alignment_dir = os.path.join(output_dir_base, "alignments")
+-    else:
+-        alignment_dir = args.use_precomputed_alignments
+-
++    
++    alignment_dir = os.path.join(output_dir_base, "alignments")
++    copy_tree(Path(args.input_dir) / "alignments", alignment_dir)
+     tag_list = []
+     seq_list = []
+     for fasta_file in list_files_with_extensions(args.fasta_dir, (".fasta", ".fa")):
+@@ -278,112 +291,127 @@
+         raise ValueError(
+             '`openfold_checkpoint_path` was specified, but no OpenFold checkpoints are available for multimer mode')
+ 
+-    model_generator = load_models_from_command_line(
+-        config,
+-        args.model_device,
+-        args.openfold_checkpoint_path,
+-        args.jax_param_path,
+-        args.output_dir)
++    if args.model_generator is None:
++        logger.info("MODELS NOT LOADED, LOADING NOW")
++        model_generator = load_models_from_command_line(
++            config,
++            args.model_device,
++            args.openfold_checkpoint_path,
++            args.jax_param_path,
++            args.output_dir)
++    else:
++        logger.info("MODELS ALREADY LOADED")
++        model_generator = args.model_generator
+ 
+     for model, output_directory in model_generator:
+         cur_tracing_interval = 0
+         for (tag, tags), seqs in sorted_targets:
+-            output_name = f'{tag}_{args.config_preset}'
+-            if args.output_postfix is not None:
+-                output_name = f'{output_name}_{args.output_postfix}'
+-
+-            # Does nothing if the alignments have already been computed
+-            precompute_alignments(tags, seqs, alignment_dir, args)
+-
+-            feature_dict = feature_dicts.get(tag, None)
+-            if feature_dict is None:
+-                feature_dict = generate_feature_dict(
+-                    tags,
+-                    seqs,
+-                    alignment_dir,
+-                    data_processor,
+-                    args,
+-                )
+-
+-                if args.trace_model:
+-                    n = feature_dict["aatype"].shape[-2]
+-                    rounded_seqlen = round_up_seqlen(n)
+-                    feature_dict = pad_feature_dict_seq(
+-                        feature_dict, rounded_seqlen,
++            if True:#try:
++                output_name = f'{tag}'
++                if args.output_postfix is not None and args.output_postfix != "":
++                    output_name = f'{tag}_{args.output_postfix}'
++
++                # Does nothing if the alignments have already been computed
++                if not args.use_precomputed_alignments:
++                    precompute_alignments(tags, seqs, alignment_dir, args)
++
++                feature_dict = feature_dicts.get(tag, None)
++                if feature_dict is None:
++                    feature_dict = generate_feature_dict(
++                        tags,
++                        seqs,
++                        alignment_dir,
++                        data_processor,
++                        args,
+                     )
+ 
+-                feature_dicts[tag] = feature_dict
+-
+-            processed_feature_dict = feature_processor.process_features(
+-                feature_dict, mode='predict', is_multimer=is_multimer
+-            )
++                    if args.trace_model:
++                        n = feature_dict["aatype"].shape[-2]
++                        rounded_seqlen = round_up_seqlen(n)
++                        feature_dict = pad_feature_dict_seq(
++                            feature_dict, rounded_seqlen,
++                        )
++                    
++                    if args.msa_sampling_method == 'masking':
++                        feature_dict = msa_masking(feature_dict, args.msa_mask_fraction, args.msa_masking_seed)
+ 
+-            processed_feature_dict = {
+-                k: torch.as_tensor(v, device=args.model_device)
+-                for k, v in processed_feature_dict.items()
+-            }
+-
+-            if args.trace_model:
+-                if rounded_seqlen > cur_tracing_interval:
+-                    logger.info(
+-                        f"Tracing model at {rounded_seqlen} residues..."
+-                    )
+-                    t = time.perf_counter()
+-                    trace_model_(model, processed_feature_dict)
+-                    tracing_time = time.perf_counter() - t
+-                    logger.info(
+-                        f"Tracing time: {tracing_time}"
+-                    )
+-                    cur_tracing_interval = rounded_seqlen
++                    feature_dicts[tag] = feature_dict
+ 
+-            out = run_model(model, processed_feature_dict, tag, args.output_dir)
++                processed_feature_dict = feature_processor.process_features(
++                    feature_dict, mode='predict', is_multimer=is_multimer
++                )
+ 
+-            # Toss out the recycling dimensions --- we don't need them anymore
+-            processed_feature_dict = tensor_tree_map(
+-                lambda x: np.array(x[..., -1].cpu()),
+-                processed_feature_dict
+-            )
+-            out = tensor_tree_map(lambda x: np.array(x.cpu()), out)
++                processed_feature_dict = {
++                    k: torch.as_tensor(v, device=args.model_device)
++                    for k, v in processed_feature_dict.items()
++                }
+ 
+-            unrelaxed_protein = prep_output(
+-                out,
+-                processed_feature_dict,
+-                feature_dict,
+-                feature_processor,
+-                args.config_preset,
+-                args.multimer_ri_gap,
+-                args.subtract_plddt
+-            )
++                if args.trace_model:
++                    if rounded_seqlen > cur_tracing_interval:
++                        logger.info(
++                            f"Tracing model at {rounded_seqlen} residues..."
++                        )
++                        t = time.perf_counter()
++                        trace_model_(model, processed_feature_dict)
++                        tracing_time = time.perf_counter() - t
++                        logger.info(
++                            f"Tracing time: {tracing_time}"
++                        )
++                        cur_tracing_interval = rounded_seqlen
++                if args.msa_sampling_method == 'dropout':
++                    model.train()
++                out = run_model(model, processed_feature_dict, tag, args.output_dir)
++
++                # Toss out the recycling dimensions --- we don't need them anymore
++                processed_feature_dict = tensor_tree_map(
++                    lambda x: np.array(x[..., -1].cpu()),
++                    processed_feature_dict
++                )
++                out = tensor_tree_map(lambda x: np.array(x.cpu()), out)
+ 
+-            unrelaxed_file_suffix = "_unrelaxed.pdb"
+-            if args.cif_output:
+-                unrelaxed_file_suffix = "_unrelaxed.cif"
+-            unrelaxed_output_path = os.path.join(
+-                output_directory, f'{output_name}{unrelaxed_file_suffix}'
+-            )
++                unrelaxed_protein = prep_output(
++                    out,
++                    processed_feature_dict,
++                    feature_dict,
++                    feature_processor,
++                    args.config_preset,
++                    args.multimer_ri_gap,
++                    args.subtract_plddt
++                )
+ 
+-            with open(unrelaxed_output_path, 'w') as fp:
++                unrelaxed_file_suffix = "_unrelaxed.pdb"
+                 if args.cif_output:
+-                    fp.write(protein.to_modelcif(unrelaxed_protein))
+-                else:
+-                    fp.write(protein.to_pdb(unrelaxed_protein))
+-
+-            logger.info(f"Output written to {unrelaxed_output_path}...")
+-
+-            if not args.skip_relaxation:
+-                # Relax the prediction.
+-                logger.info(f"Running relaxation on {unrelaxed_output_path}...")
+-                relax_protein(config, args.model_device, unrelaxed_protein, output_directory, output_name,
+-                              args.cif_output)
+-
+-            if args.save_outputs:
+-                output_dict_path = os.path.join(
+-                    output_directory, f'{output_name}_output_dict.pkl'
++                    unrelaxed_file_suffix = "_unrelaxed.cif"
++                unrelaxed_output_path = os.path.join(
++                    output_directory, f'{output_name}{unrelaxed_file_suffix}'
+                 )
+-                with open(output_dict_path, "wb") as fp:
+-                    pickle.dump(out, fp, protocol=pickle.HIGHEST_PROTOCOL)
+ 
+-                logger.info(f"Model output written to {output_dict_path}...")
++                with open(unrelaxed_output_path, 'w') as fp:
++                    if args.cif_output:
++                        fp.write(protein.to_modelcif(unrelaxed_protein))
++                    else:
++                        fp.write(protein.to_pdb(unrelaxed_protein))
++
++                logger.info(f"Output written to {unrelaxed_output_path}...")
++
++                if not args.skip_relaxation:
++                    # Relax the prediction.
++                    logger.info(f"Running relaxation on {unrelaxed_output_path}...")
++                    relax_protein(config, args.model_device, unrelaxed_protein, output_directory, output_name,
++                                args.cif_output)
++
++                if args.save_outputs:
++                    output_dict_path = os.path.join(
++                        output_directory, f'{output_name}_output_dict.pkl'
++                    )
++                    with open(output_dict_path, "wb") as fp:
++                        pickle.dump(out, fp, protocol=pickle.HIGHEST_PROTOCOL)
++
++                    logger.info(f"Model output written to {output_dict_path}...")
++                logger.info(f"End of run {output_name}")
++            #except:
++                #logger.info(f"ERROR RUNNING {tag}")
++    
+ 
+ 
+ if __name__ == "__main__":
+--- openfold/openfold/config.py	2025-09-07 11:49:13.815298364 +0000
++++ config.py	2025-09-07 14:43:33.587648580 +0000
+@@ -103,6 +103,13 @@
+         c.loss.experimentally_resolved.weight = 0.01
+         c.model.heads.tm.enabled = True
+         c.loss.tm.weight = 0.1
++
++    # CFold
++    elif name == "cfold":
++        c.data.use_templates = False
++        c.data.use_template_torsion_angles = False
++        c.model.template.enabled = False
++    
+     # INFERENCE PRESETS
+     elif name == "model_1":
+         # AF2 Suppl. Table 5, Model 1.1.1
+--- openfold/openfold/utils/import_weights.py	2025-09-07 21:30:30.561449220 +0000
++++ import_weights.py	2025-09-07 21:43:12.514892816 +0000
+@@ -554,6 +554,7 @@
+         "model_3_ptm",
+         "model_4_ptm",
+         "model_5_ptm",
++        "cfold"
+     ]
+ 
+     if version not in no_templ:
+@@ -642,12 +643,17 @@
+         translations["predicted_aligned_error_head"] = {
+             "logits": LinearParams(model.aux_heads.tm.linear)
+         }
++    
++    if 'cfold' in version:
++        translations.pop('experimentally_resolved_head', None)
+ 
+     return translations
+ 
+ 
+ def import_jax_weights_(model, npz_path, version="model_1"):
+-    data = np.load(npz_path)
++    data = np.load(npz_path, allow_pickle=True)
++    if 'cfold' in str(npz_path):
++        data = {f"{k1}//{k2}": np.array(v) for k1, d in data.items() for k2, v in d.items()}
+     translations = generate_translation_dict(model, version, is_multimer=("multimer" in version))
+ 
+     # Flatten keys and insert missing key prefixes
+@@ -710,4 +716,4 @@
+         model.load_state_dict(state_dict)
+     except RuntimeError:
+         converted_state_dict = convert_deprecated_v1_keys(state_dict)
+-        model.load_state_dict(converted_state_dict)
++        model.load_state_dict(converted_state_dict)

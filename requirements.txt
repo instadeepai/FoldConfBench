@@ -1,8 +1,8 @@
 aria2==0.0.1b0
-awscli==1.42.64
-biopython==1.84
+awscli==1.44.38
+biopython==1.86
 boto3==1.40.64
-deepspeed==0.12.4
+deepspeed==0.15.1
 dm-tree==0.1.6
 einops==0.8.1
 fair-esm==2.0.0
@@ -16,13 +16,13 @@ numpy==1.26.4
 omegaconf==2.3.0
 pandas==2.2.2
 polyleven==0.8
-lightning==2.1.4
+lightning==2.3.3
 PyYAML==5.4.1
 requests==2.32.5
 scikit-learn==1.5.1
 scipy==1.13.1
-setuptools==59.5.0
-tqdm==4.62.2
+setuptools==78.1.1
+tqdm==4.66.3
 typing-extensions==4.0
 wandb==0.16.6
 
